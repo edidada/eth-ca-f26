@@ -70,6 +70,10 @@ int main(int argc,char **argv)
             unsigned k=d*slots+j;
             x[k]=(T)(1+(first+j)%7);
             initial[k]=(T)(1+(first+j)%13);
+#if defined(FLOAT) || defined(DOUBLE)
+            x[k] *= (T)0.25;
+            initial[k] *= (T)0.125;
+#endif
             expected[k]=reference(x[k],initial[k],p.alpha);
         }
     }

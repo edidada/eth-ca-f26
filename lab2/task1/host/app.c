@@ -117,10 +117,10 @@ int main(int argc, char **argv) {
         }*/
 
         printf("Retrieve results\n");
-        if(rep >= p.n_warmup)
-            start(&timer, 3, rep - p.n_warmup); // Start timer (DPU-CPU transfers)
         i = 0;
         memset(X_host,0xcd,bytes*nr_of_dpus);
+        if(rep >= p.n_warmup)
+            start(&timer, 3, rep - p.n_warmup); // Time only transfers, not sentinel writes
         // Copy output array
 #ifdef SERIAL // Serial transfers
 
@@ -145,6 +145,9 @@ int main(int argc, char **argv) {
     printf("DPU-CPU ");
     print(&timer, 3, p.n_reps);
 
+    printf("\nAGGREGATE_MBPS to=%f from=%f bytes_per_dpu=%zu dpus=%u\n",
+        bytes*nr_of_dpus*p.n_reps/timer.time[1],
+        bytes*nr_of_dpus*p.n_reps/timer.time[3],bytes,nr_of_dpus);
     // Check output
     bool status = true;
     for (i = 0; i < input_size; i++) {

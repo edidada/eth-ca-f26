@@ -6,4 +6,6 @@ Implemented: unified 512-set/16-way L2, 16 MSHRs, delayed hit/fill events, futur
 
 Remote checks cover cache dirty/LRU invariants, closed/hit/conflict timing, concurrent-bank data-bus contention, MSHR exhaustion, refresh blocking, and architectural regression against the pristine starter across all four macro configurations. Inspect the final commit's Actions run before asserting its result.
 
-Remaining acceptance work: broader independent arbitration/writeback/cancellation cycle oracles, performance analysis and required PDF report, final SHA evidence archive and catalog update. This implementation is not yet recorded as a completed Lab.
+Acceptance includes exact arbitration oracles for row-hit, read/write and memory/fetch priority, final-cycle cross-block/same-block redirect checks, and same-cycle MSHR reuse. The workflow generates results/report_writeback_refresh.pdf from all four measurement JSON files. Download the lab1-results artifact for the report and raw data.
+
+Public self-study scope is implemented and covered by the listed deterministic checks; private grading and exhaustive timing equivalence are unverified. Optional extra-credit cache exploration is excluded. The final successful run, report rendering review and catalog entry are archived in langnote/courses/lab-reports/CA-lab1-analysis.md.

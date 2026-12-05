@@ -34,6 +34,21 @@ int main(void)
     assert(d && i && received==i);
     assert(times[d]==259 && times[i]==309); /* shared data bus serializes banks */
     memory_init();
+    unsigned fetch=memory_request(0,0,0), data=memory_request(256,1,0);
+    for(clock_now=0;clock_now<400;++clock_now) memory_tick(clock_now);
+    assert(times[data]==259 && times[fetch]==359); /* memory stage wins tie */
+    memory_init();
+    request(0,0,259);
+    unsigned conflict=memory_request(65536,1,260);
+    unsigned hit=memory_request(256,0,260);
+    for(clock_now=260;clock_now<800;++clock_now) memory_tick(clock_now);
+    assert(times[hit]==419 && times[conflict]==719); /* row hit beats data priority */
+    memory_init();
+    for(unsigned j=0;j<17;++j) memory_writeback(j*16384u,0);
+    unsigned read=memory_request(0,0,0); /* eviction write to same address also arrives 5 */
+    for(clock_now=0;clock_now<400;++clock_now) memory_tick(clock_now);
+    assert(times[read]==259); /* read beats write, no write forwarding */
+    memory_init();
     fills=0;
     for (int j=0;j<16;++j) assert(memory_request(0,1,0));
     assert(!memory_request(32,0,0)); /* free MSHR required even before probe */

@@ -20,7 +20,12 @@ static void branch_case(uint32_t target,int canceled)
     assert(!pending_i);
     assert(cache_probe(pipe.icache,0x400000)==!canceled);
     /* Canceled fills still populated the L2, so the old address is a hit. */
-    assert(memory_request(0x400000,0,260));
+    unsigned token=memory_request(0x400000,0,260);
+    assert(token);
+    for(stat_cycles=260;stat_cycles<274;++stat_cycles) memory_tick(stat_cycles);
+    assert(fill_count==0);
+    memory_tick(274);
+    assert(fill_count==1 && fills[0].token==token);
     cleanup();
 }
 int main(void)

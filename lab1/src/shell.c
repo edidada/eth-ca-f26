@@ -1,3 +1,4 @@
+#include "memory.h"
 /***************************************************************/
 /*                                                             */
 /*   MIPS-32 Instruction Level Simulator                       */
@@ -202,6 +203,7 @@ void rdump() {
 
     printf("HI: 0x%08x\n", pipe.HI);
     printf("LO: 0x%08x\n", pipe.LO);
+    memory_stats();
     printf("Cycles: %u\n", stat_cycles);
     printf("FetchedInstr: %u\n", stat_inst_fetch);
     printf("RetiredInstr: %u\n", stat_inst_retire);

@@ -17,16 +17,16 @@
 
 cache_t *cache_new(int sets, int ways, int block)
 {
-    cache_t *c = calloc(sizeof(cache_t), 1);
+    cache_t *c = calloc(1, sizeof(cache_t));
 
     c->sets = sets;
     c->ways = ways;
     c->log2sets = log2(sets);
     c->log2block = log2(block);
 
-    c->present = calloc(sizeof(uint8_t), sets * ways);
-    c->tag = calloc(sizeof(uint32_t), sets * ways);
-    c->dirty = calloc(sizeof(uint8_t), sets * ways);
+    c->present = calloc(sets * ways, sizeof(uint8_t));
+    c->tag = calloc(sets * ways, sizeof(uint32_t));
+    c->dirty = calloc(sets * ways, sizeof(uint8_t));
 
     return c;
 }

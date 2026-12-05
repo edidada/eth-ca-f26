@@ -2,6 +2,7 @@
 #define MEMORY_H
 #include <stdint.h>
 void memory_init(void);
+void memory_stats(void);
 /* Returns a positive request token, or zero when all 16 MSHRs are occupied. */
 unsigned memory_request(uint32_t address, int data, uint64_t cycle);
 void memory_tick(uint64_t cycle);

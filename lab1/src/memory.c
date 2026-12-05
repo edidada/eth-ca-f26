@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdio.h>
 
 typedef struct Reservation {
     uint64_t first, last;
@@ -37,6 +38,11 @@ static Reservation *reservations;
 static int row[8];
 static unsigned next_token;
 static uint64_t serial, refresh_number;
+static unsigned long long l2_hits,l2_misses,reads,writes,refreshes;
+void memory_stats(void)
+{
+    printf("L2Hits: %llu\nL2Misses: %llu\nDRAMReads: %llu\nDRAMWrites: %llu\nRefreshes: %llu\n",l2_hits,l2_misses,reads,writes,refreshes);
+}
 
 static int available(int resource, uint64_t first, uint64_t last)
 {
@@ -73,6 +79,7 @@ void memory_init(void)
     memset(misses,0,sizeof(misses));
     for (int i=0;i<8;++i) row[i]=-1;
     next_token=0; serial=refresh_number=0;
+    l2_hits=l2_misses=reads=writes=refreshes=0;
 }
 void memory_writeback(uint32_t address, uint64_t cycle)
 {
@@ -89,12 +96,14 @@ unsigned memory_request(uint32_t address, int data, uint64_t cycle)
     assert(token);
     MSHR m={1,data,0,token,address & ~31u,UINT64_MAX};
     if (cache_probe(l2,address)) {
+        ++l2_hits;
         Hit *event=malloc(sizeof(*event));
         assert(event);
         m.fill=cycle+14;
         *event=(Hit){m,hits};
         hits=event;
     } else {
+        ++l2_misses;
         misses[i]=m;
         enqueue(address & ~31u,data,0,0,i,cycle+5);
     }
@@ -182,6 +191,9 @@ void memory_tick(uint64_t now)
         if (schedulable(p,now) && preferred(p,best)) best=p;
     }
     if (!best) return;
+    if (best->refresh) ++refreshes;
+    else if (best->write) ++writes;
+    else ++reads;
     int n=commands(best), bank=bank_of(best);
     for (int i=0;i<n;++i) reserve(0,now+100*i,now+100*i+3);
     reserve(bank+2,now,now+100*n-1);

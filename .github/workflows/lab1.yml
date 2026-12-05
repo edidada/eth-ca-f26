@@ -29,8 +29,12 @@ jobs:
           git archive FETCH_HEAD lab1 | tar -x -C /tmp/starter
           make -C /tmp/starter/lab1 basesim
           cp /tmp/starter/lab1/basesim lab1/basesim
-          make -C lab1
-          python3 validation/regression.py | tee results/regression.log
+          for writeback in 0 1; do
+            for refresh in 0 1000; do
+              gcc -g -O2 -DMODEL_WRITEBACKS=$writeback -DREFRESH_INTERVAL=$refresh lab1/src/*.c -o lab1/sim
+              METRICS=results/metrics-$writeback-$refresh.json python3 validation/regression.py | tee results/regression-$writeback-$refresh.log
+            done
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

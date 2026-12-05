@@ -37,8 +37,13 @@ int main(void)
     fills=0;
     for (int j=0;j<16;++j) assert(memory_request(0,1,0));
     assert(!memory_request(32,0,0)); /* free MSHR required even before probe */
-    for(clock_now=0;clock_now<6000;++clock_now) memory_tick(clock_now);
-    assert(fills==16);
+    for(clock_now=0;clock_now<259;++clock_now) memory_tick(clock_now);
+    clock_now=259;
+    memory_begin(clock_now);
+    assert(fills==1);
+    assert(memory_request(0,1,259)); /* same-cycle free slot permits L2 hit */
+    for(clock_now=259;clock_now<6000;++clock_now) memory_tick(clock_now);
+    assert(fills==17);
     assert(memory_request(0,1,6000));
 #if REFRESH_INTERVAL > 0
     memory_init();

@@ -33,7 +33,15 @@ void print_op(Pipe_Op *op)
 Pipe_State pipe;
 static unsigned pending_i, pending_d;
 static uint32_t pending_i_address;
+typedef struct { unsigned token; uint32_t address; int data; } Fill;
+static Fill fills[32];
+static unsigned fill_count;
 void memory_fill(unsigned token, uint32_t address, int data)
+{
+    assert(fill_count < 32);
+    fills[fill_count++] = (Fill){token,address,data};
+}
+static void apply_fill(unsigned token, uint32_t address, int data)
 {
     uint32_t victim;
     if (data) {
@@ -53,7 +61,7 @@ void pipe_init()
 {
     memset(&pipe, 0, sizeof(Pipe_State));
     pipe.PC = 0x00400000;
-    pending_i=pending_d=0;
+    pending_i=pending_d=fill_count=0;
     memory_init();
 
     /* 8KB, 4-way associative, 32-byte blocks (64 sets) */
@@ -75,6 +83,7 @@ void pipe_cycle()
 
     pipe_stage_wb();
     if (!RUN_BIT) return;
+    memory_begin(stat_cycles);
     pipe_stage_mem();
     pipe_stage_execute();
     pipe_stage_decode();
@@ -118,6 +127,10 @@ void pipe_cycle()
 
         stat_squash++;
     }
+    /* Apply L1 fills after branch recovery, even on the final miss cycle. */
+    for (unsigned i=0;i<fill_count;++i)
+        apply_fill(fills[i].token,fills[i].address,fills[i].data);
+    fill_count=0;
     memory_tick(stat_cycles);
 }
 

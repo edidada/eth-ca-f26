@@ -138,7 +138,7 @@ static int preferred(Request *a, Request *b)
     if (a->data!=b->data) return a->data>b->data;
     return a->serial<b->serial;
 }
-void memory_tick(uint64_t now)
+void memory_begin(uint64_t now)
 {
     Reservation **rr=&reservations;
     while (*rr) {
@@ -155,8 +155,7 @@ void memory_tick(uint64_t now)
             free(p);
         } else hit=&p->next;
     }
-    /* Complete reads before arbitration; returned slots can be reused next
-     * cycle by the pipeline. Fill ordering is L2, L1, then any L1 writeback. */
+    /* Complete fills before probes so freed MSHRs can be reused this cycle. */
     for (int i=0;i<16;++i) {
         MSHR m=misses[i];
         if (!m.valid || m.fill>now) continue;
@@ -168,6 +167,10 @@ void memory_tick(uint64_t now)
         misses[i].valid=0;
         memory_fill(m.token,m.address,m.data);
     }
+}
+void memory_tick(uint64_t now)
+{
+    memory_begin(now);
 #if REFRESH_INTERVAL > 0
     if (now && now % REFRESH_INTERVAL == 0) {
         uint32_t address=((refresh_number/8)%65536)<<16;

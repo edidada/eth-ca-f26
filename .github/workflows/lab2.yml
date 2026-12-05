@@ -38,6 +38,21 @@ jobs:
               (cd lab2/task2 && ./bin/host_code -i 257 -a 2 -w 1 -e 2) | tee results/axpy-$type-$tasklets.log
             done
           done
+      - name: All operation types and four synchronization reductions
+        run: |
+          source /tmp/upmem/upmem-2023.1.0-Linux-x86_64/upmem_env.sh simulator
+          for type in CHAR SHORT INT32 INT64 FLOAT DOUBLE; do
+            for op in 1 2 3 4; do
+              make -C lab2/task3 NR_DPUS=3 NR_TASKLETS=3 BLOCK=8 TYPE=$type OP=$op PERF=INSTRUCTIONS
+              (cd lab2/task3 && ./bin/host_code -i 257 -w 1 -e 2) | tee results/op-$type-$op.log
+            done
+          done
+          for version in 0 1 2 3; do
+            for tasklets in 1 3 24; do
+              make -C lab2/task4 NR_DPUS=3 NR_TASKLETS=$tasklets BLOCK=8 REDUCTION=$version PERF=INSTRUCTIONS
+              (cd lab2/task4 && ./bin/host_code -i 257 -w 1 -e 2) | tee results/reduction-$version-$tasklets.log
+            done
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

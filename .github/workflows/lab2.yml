@@ -58,3 +58,112 @@ jobs:
         with:
           name: lab2-simulator-results
           path: results/
+
+  axpy-full:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        type: [CHAR, SHORT, INT32, INT64, FLOAT, DOUBLE]
+    steps:
+      - name: Install SDK dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates build-essential python3 python3-dev python3-distutils libedit2 libxml2 libelf1 libnuma1 pkg-config
+      - uses: actions/checkout@v4
+      - name: Fetch pinned official SDK
+        run: |
+          git init /tmp/upmem
+          git -C /tmp/upmem remote add origin https://github.com/CMU-SAFARI/UPMEM.git
+          git -C /tmp/upmem fetch --depth=1 origin 84a0dcd3f57ded98ea049f2be5d45c71eda96ace
+          git -C /tmp/upmem checkout FETCH_HEAD
+          test -f /tmp/upmem/upmem-2023.1.0-Linux-x86_64/upmem_env.sh
+      - name: Eight MiB per DPU all tasklet counts
+        env:
+          DATA_TYPE: ${{ matrix.type }}
+        run: |
+          source /tmp/upmem/upmem-2023.1.0-Linux-x86_64/upmem_env.sh simulator
+          mkdir -p results
+          case "$DATA_TYPE" in CHAR) width=1;; SHORT) width=2;; INT32|FLOAT) width=4;; *) width=8;; esac
+          for tasklets in $(seq 1 24); do
+            make -C lab2/task2 NR_DPUS=1 NR_TASKLETS=$tasklets BLOCK=8 TYPE=$DATA_TYPE PERF=INSTRUCTIONS
+            (cd lab2/task2 && ./bin/host_code -i $((8388608/width)) -a 2 -e 1) | tee results/axpy-$DATA_TYPE-$tasklets-8MiB.log
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab2-axpy-${{ matrix.type }}
+          path: results/
+
+  reduction-full:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    timeout-minutes: 90
+    steps:
+      - name: Install SDK dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates build-essential python3 python3-dev python3-distutils libedit2 libxml2 libelf1 libnuma1 pkg-config
+      - uses: actions/checkout@v4
+      - name: Fetch pinned official SDK
+        run: |
+          git init /tmp/upmem
+          git -C /tmp/upmem remote add origin https://github.com/CMU-SAFARI/UPMEM.git
+          git -C /tmp/upmem fetch --depth=1 origin 84a0dcd3f57ded98ea049f2be5d45c71eda96ace
+          git -C /tmp/upmem checkout FETCH_HEAD
+          test -f /tmp/upmem/upmem-2023.1.0-Linux-x86_64/upmem_env.sh
+      - name: All reductions at specified vector capacities
+        run: |
+          source /tmp/upmem/upmem-2023.1.0-Linux-x86_64/upmem_env.sh simulator
+          mkdir -p results
+          for version in 0 1 2 3; do
+            for tasklets in 1 3 8 16 24; do
+              make -C lab2/task4 NR_DPUS=1 NR_TASKLETS=$tasklets BLOCK=8 REDUCTION=$version PERF=INSTRUCTIONS
+              for bytes in 16384 1048576 16777216; do
+                (cd lab2/task4 && ./bin/host_code -i $((bytes/8)) -e 1) | tee results/reduction-$version-$tasklets-$bytes.log
+              done
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab2-reduction-full
+          path: results/
+
+  transfer-full:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    timeout-minutes: 60
+    steps:
+      - name: Install SDK dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates build-essential python3 python3-dev python3-distutils libedit2 libxml2 libelf1 libnuma1 pkg-config
+      - uses: actions/checkout@v4
+      - name: Fetch pinned official SDK
+        run: |
+          git init /tmp/upmem
+          git -C /tmp/upmem remote add origin https://github.com/CMU-SAFARI/UPMEM.git
+          git -C /tmp/upmem fetch --depth=1 origin 84a0dcd3f57ded98ea049f2be5d45c71eda96ace
+          git -C /tmp/upmem checkout FETCH_HEAD
+          test -f /tmp/upmem/upmem-2023.1.0-Linux-x86_64/upmem_env.sh
+      - name: Transfer capacity sweep (simulator timings only)
+        run: |
+          source /tmp/upmem/upmem-2023.1.0-Linux-x86_64/upmem_env.sh simulator
+          mkdir -p results
+          cat /proc/meminfo | tee results/runner-memory.txt
+          for transfer in SERIAL PARALLEL BROADCAST; do
+            for dpus in 1 2 4 8 16 32 64; do
+              make -C lab2/task1 NR_DPUS=$dpus TRANSFER=$transfer
+              for mib in 1 24 48; do
+                (cd lab2/task1 && ./bin/host_code -i $((mib*1048576*dpus/8)) -e 1) | tee results/transfer-$transfer-$dpus-$mib.log
+              done
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab2-transfer-full
+          path: results/

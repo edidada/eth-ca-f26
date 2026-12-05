@@ -158,7 +158,12 @@ void memory_begin(uint64_t now)
     /* Complete fills before probes so freed MSHRs can be reused this cycle. */
     for (int i=0;i<16;++i) {
         MSHR m=misses[i];
-        if (!m.valid || m.fill>now) continue;
+        if (!m.valid) continue;
+        /* DRAM notification arrives on the final data-transfer cycle, five
+         * cycles before L2 insertion; do not mark done at scheduling time. */
+        if (m.fill!=UINT64_MAX && now>=m.fill-5) misses[i].done=1;
+        if (m.fill>now) continue;
+        m=misses[i];
         if (m.done==1) {
             uint32_t victim;
             if (cache_insert(l2,m.address,0,&victim))
@@ -203,7 +208,6 @@ void memory_tick(uint64_t now)
     if (!best->refresh) reserve(1,now+100*n,now+100*n+49);
     row[bank]=best->refresh ? -1:row_of(best);
     if (!best->refresh && !best->write) {
-        misses[best->slot].done=1;
         misses[best->slot].fill=now+100*n+49+5;
     }
     Request **link=&queue;

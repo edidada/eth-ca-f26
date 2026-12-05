@@ -5,8 +5,10 @@
 #include <stdio.h>
 static unsigned received;
 static uint64_t clock_now, completed;
+static uint64_t times[64];
+static unsigned fills;
 void memory_fill(unsigned token, uint32_t address, int data)
-{ (void)address; (void)data; received=token; completed=clock_now; }
+{ (void)address; (void)data; received=token; completed=clock_now; assert(token<64); times[token]=clock_now; ++fills; }
 static void request(uint32_t address, uint64_t start, unsigned latency)
 {
     received=0;
@@ -30,6 +32,14 @@ int main(void)
     unsigned d=memory_request(0,1,0), i=memory_request(32,0,0);
     for(clock_now=0;clock_now<400;++clock_now) memory_tick(clock_now);
     assert(d && i && received==i);
+    assert(times[d]==259 && times[i]==309); /* shared data bus serializes banks */
+    memory_init();
+    fills=0;
+    for (int j=0;j<16;++j) assert(memory_request(0,1,0));
+    assert(!memory_request(32,0,0)); /* free MSHR required even before probe */
+    for(clock_now=0;clock_now<6000;++clock_now) memory_tick(clock_now);
+    assert(fills==16);
+    assert(memory_request(0,1,6000));
 #if REFRESH_INTERVAL > 0
     memory_init();
     for(clock_now=0;clock_now<1000;++clock_now) memory_tick(clock_now);

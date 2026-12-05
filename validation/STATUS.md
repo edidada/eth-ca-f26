@@ -2,15 +2,8 @@
 
 Official specification: https://safari.ethz.ch/architecture/fall2026/lib/exe/fetch.php?media=lab1_ca_fall2026.pdf
 
-The starter is not a completed lab. This branch begins implementation with dirty-bit preserving LRU cache operations and dirty-victim reporting. Original course inputs and run.py remain intact.
+Implemented: unified 512-set/16-way L2, 16 MSHRs, delayed hit/fill events, future bus/bank reservations, FR-FCFS arbitration, dirty L1/L2 eviction writes, configurable refresh queue, pipeline I/D stalls and cancellation of wrong-path L1 instruction fills. Original course input files and run.py remain unchanged.
 
-Remaining required work:
+Remote checks cover cache dirty/LRU invariants, closed/hit/conflict timing, concurrent-bank data-bus contention, MSHR exhaustion, refresh blocking, and architectural regression against the pristine starter across all four macro configurations. Inspect the final commit's Actions run before asserting its result.
 
-- Task 1: unified 512-set/16-way L2, 16 MSHRs, 15-cycle hits, independent I/D stalls and canceled instruction fills.
-- Task 2: eight-bank DRAM, full future bus/bank reservations, FR-FCFS arbitration and 160/260/360-cycle idle miss latencies.
-- Task 3: integrate dirty eviction events through L1/L2 and asynchronous DRAM writes, including specified insertion ordering.
-- Task 4: periodic bank/row refresh requests with priority, bank blocking and command reservations.
-- Remote architectural regression against pristine starter, independent cycle assertions, all four writeback/refresh configurations.
-- Measured writeback/refresh comparison and required PDF report; archive final SHA Actions evidence in langnote catalog.
-
-The cache workflow verifies only cache primitives and simulator compilation. A green result does not establish completion of Tasks 1-4.
+Remaining acceptance work: broader independent arbitration/writeback/cancellation cycle oracles, performance analysis and required PDF report, final SHA evidence archive and catalog update. This implementation is not yet recorded as a completed Lab.

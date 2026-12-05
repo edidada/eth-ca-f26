@@ -1,0 +1,180 @@
+/* Cycle reservations implement the complete DRAM command sequence atomically.
+ * Inclusive interval endpoints follow the handout's cycle-254 completion example. */
+#include "memory.h"
+#include "cache.h"
+#include "pipe.h"
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+typedef struct Reservation {
+    uint64_t first, last;
+    int resource; /* 0 command bus, 1 data bus, 2..9 banks */
+    struct Reservation *next;
+} Reservation;
+typedef struct Request {
+    uint32_t address;
+    uint64_t arrival, serial;
+    int data, write, refresh, slot;
+    struct Request *next;
+} Request;
+typedef struct {
+    int valid, data, done;
+    unsigned token;
+    uint32_t address;
+    uint64_t fill;
+} MSHR;
+static cache_t *l2;
+static MSHR misses[16];
+static Request *queue;
+static Reservation *reservations;
+static int row[8];
+static unsigned next_token;
+static uint64_t serial, refresh_number;
+
+static int available(int resource, uint64_t first, uint64_t last)
+{
+    for (Reservation *p = reservations; p; p = p->next)
+        if (p->resource == resource && first <= p->last && p->first <= last)
+            return 0;
+    return 1;
+}
+static void reserve(int resource, uint64_t first, uint64_t last)
+{
+    assert(available(resource, first, last));
+    Reservation *p = malloc(sizeof(*p));
+    assert(p);
+    *p = (Reservation){first,last,resource,reservations};
+    reservations = p;
+}
+static void enqueue(uint32_t address, int data, int write, int refresh,
+                    int slot, uint64_t arrival)
+{
+    Request *p = calloc(1,sizeof(*p));
+    assert(p);
+    *p = (Request){address,arrival,serial++,data,write,refresh,slot,NULL};
+    Request **tail = &queue;
+    while (*tail) tail = &(*tail)->next;
+    *tail = p;
+}
+void memory_init(void)
+{
+    cache_destroy(l2);
+    l2 = cache_new(512,16,32);
+    while (queue) { Request *p=queue; queue=p->next; free(p); }
+    while (reservations) { Reservation *p=reservations; reservations=p->next; free(p); }
+    memset(misses,0,sizeof(misses));
+    for (int i=0;i<8;++i) row[i]=-1;
+    next_token=0; serial=refresh_number=0;
+}
+void memory_writeback(uint32_t address, uint64_t cycle)
+{
+    uint32_t victim;
+    if (cache_insert(l2,address,1,&victim))
+        enqueue(victim,0,1,0,-1,cycle+5);
+}
+unsigned memory_request(uint32_t address, int data, uint64_t cycle)
+{
+    int i;
+    for (i=0;i<16 && misses[i].valid;++i) {}
+    if (i==16) return 0;
+    unsigned token=++next_token;
+    assert(token);
+    misses[i]=(MSHR){1,data,0,token,address & ~31u,UINT64_MAX};
+    if (cache_probe(l2,address)) {
+        /* Hit notifications do not occupy a real MSHR. Separate event slots
+         * would permit more concurrent hits, but the in-order pipeline has at
+         * most two outstanding L1 requests. Keep the slot until delivery. */
+        misses[i].done=2;
+        misses[i].fill=cycle+14;
+    } else enqueue(address & ~31u,data,0,0,i,cycle+5);
+    return token;
+}
+static int bank_of(Request *p) { return (p->address>>5)&7; }
+static int row_of(Request *p) { return p->address>>16; }
+static int commands(Request *p)
+{
+    int bank=bank_of(p);
+    if (p->refresh) return row[bank]<0 ? 2:3;
+    return row[bank]<0 ? 2 : (row[bank]==row_of(p) ? 1:3);
+}
+static int schedulable(Request *p, uint64_t now)
+{
+    int n=commands(p), bank=bank_of(p);
+    if (!available(bank+2,now,now+100*n-1)) return 0;
+    for (int i=0;i<n;++i)
+        if (!available(0,now+100*i,now+100*i+3)) return 0;
+    return p->refresh || available(1,now+100*n,now+100*n+49);
+}
+static int preferred(Request *a, Request *b)
+{
+    if (!b) return 1;
+    if (a->refresh != b->refresh) return a->refresh>b->refresh;
+    if (!a->refresh) {
+        int ah=row[bank_of(a)]==row_of(a), bh=row[bank_of(b)]==row_of(b);
+        if (ah!=bh) return ah>bh;
+    }
+    if (a->arrival!=b->arrival) return a->arrival<b->arrival;
+    if (a->write!=b->write) return a->write<b->write;
+    if (a->data!=b->data) return a->data>b->data;
+    return a->serial<b->serial;
+}
+void memory_tick(uint64_t now)
+{
+    Reservation **rr=&reservations;
+    while (*rr) {
+        Reservation *p=*rr;
+        if (p->last<now) { *rr=p->next; free(p); }
+        else rr=&p->next;
+    }
+    /* Complete reads before arbitration; returned slots can be reused next
+     * cycle by the pipeline. Fill ordering is L2, L1, then any L1 writeback. */
+    for (int i=0;i<16;++i) {
+        MSHR m=misses[i];
+        if (!m.valid || m.fill>now) continue;
+        if (m.done==1) {
+            uint32_t victim;
+            if (cache_insert(l2,m.address,0,&victim))
+                enqueue(victim,0,1,0,-1,now+5);
+        }
+        misses[i].valid=0;
+        memory_fill(m.token,m.address,m.data);
+    }
+#if REFRESH_INTERVAL > 0
+    if (now && now % REFRESH_INTERVAL == 0) {
+        uint32_t address=((refresh_number/8)%65536)<<16;
+        address|=(refresh_number%8)<<5;
+        ++refresh_number;
+        enqueue(address,0,0,1,-1,now);
+    }
+#endif
+    int blocked[8]={0};
+    for (Request *p=queue;p;p=p->next)
+        if (p->refresh && p->arrival<=now) blocked[bank_of(p)]=1;
+    Request *best=NULL;
+    for (Request *p=queue;p;p=p->next) {
+        if (p->arrival>now || (!p->refresh && blocked[bank_of(p)])) continue;
+        if (p->refresh) {
+            int earlier=0;
+            for (Request *q=queue;q!=p;q=q->next)
+                if (q->refresh && bank_of(q)==bank_of(p)) earlier=1;
+            if (earlier) continue;
+        }
+        if (schedulable(p,now) && preferred(p,best)) best=p;
+    }
+    if (!best) return;
+    int n=commands(best), bank=bank_of(best);
+    for (int i=0;i<n;++i) reserve(0,now+100*i,now+100*i+3);
+    reserve(bank+2,now,now+100*n-1);
+    if (!best->refresh) reserve(1,now+100*n,now+100*n+49);
+    row[bank]=best->refresh ? -1:row_of(best);
+    if (!best->refresh && !best->write) {
+        misses[best->slot].done=1;
+        misses[best->slot].fill=now+100*n+49+5;
+    }
+    Request **link=&queue;
+    while (*link!=best) link=&(*link)->next;
+    *link=best->next;
+    free(best);
+}

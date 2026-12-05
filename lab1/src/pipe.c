@@ -10,6 +10,7 @@
 #include "shell.h"
 #include "cache.h"
 #include "mips.h"
+#include "memory.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -30,11 +31,30 @@ void print_op(Pipe_Op *op)
 
 /* global pipeline state */
 Pipe_State pipe;
+static unsigned pending_i, pending_d;
+static uint32_t pending_i_address;
+void memory_fill(unsigned token, uint32_t address, int data)
+{
+    uint32_t victim;
+    if (data) {
+        if (token != pending_d) return;
+        int dirty = cache_insert(pipe.dcache,address,0,&victim);
+        pending_d=0;
+        if (MODEL_WRITEBACKS && dirty) memory_writeback(victim,stat_cycles);
+    } else {
+        if (token != pending_i) return;
+        cache_insert(pipe.icache,address,0,NULL);
+        pending_i=0;
+    }
+}
+
 
 void pipe_init()
 {
     memset(&pipe, 0, sizeof(Pipe_State));
     pipe.PC = 0x00400000;
+    pending_i=pending_d=0;
+    memory_init();
 
     /* 8KB, 4-way associative, 32-byte blocks (64 sets) */
     pipe.icache = cache_new(64, 4, 32);
@@ -63,9 +83,8 @@ void pipe_cycle()
     /* handle branch recoveries */
     if (pipe.branch_recover) {
         /* cancel a pending icache miss if the redirect leaves its block */
-        if (pipe.icache_bubbles > 0 &&
-                (pipe.branch_dest & ~31) != (pipe.PC & ~31))
-            pipe.icache_bubbles = 0;
+        if (pending_i && (pipe.branch_dest & ~31u) != pending_i_address)
+            pending_i = 0;
 
 #ifdef DEBUG
         printf("branch recovery: new dest %08x flush %d stages\n", pipe.branch_dest, pipe.branch_flush);
@@ -99,6 +118,7 @@ void pipe_cycle()
 
         stat_squash++;
     }
+    memory_tick(stat_cycles);
 }
 
 void pipe_recover(int flush, uint32_t dest)
@@ -148,14 +168,7 @@ void pipe_stage_wb()
 
 void pipe_stage_mem()
 {
-    /* if we are stalling on a dcache miss, count down the stall */
-    if (pipe.dcache_bubbles) {
-#ifdef DEBUG
-        printf("dcache stall (%d)\n", pipe.dcache_bubbles);
-#endif
-        pipe.dcache_bubbles--;
-        return;
-    }
+    if (pending_d) return;
 
     /* if there is no instruction in this pipeline stage, we are done */
     if (!pipe.mem_op)
@@ -164,15 +177,14 @@ void pipe_stage_mem()
     /* grab the op out of our input slot */
     Pipe_Op *op = pipe.mem_op;
 
-    /* access dcache */
+    /* Misses only allocate; cache contents change on the fill notification. */
     if (op->is_mem) {
-        if (!cache_update(pipe.dcache, op->mem_addr & ~3)) {
-#ifdef DEBUG
-            printf("dcache miss (%x) at %d\n", op->mem_addr & ~3, stat_cycles);
-#endif
-            pipe.dcache_bubbles = 49; /* 49 stall cycles remaining after this one */
+        if (!cache_probe(pipe.dcache, op->mem_addr)) {
+            pending_d=memory_request(op->mem_addr,1,stat_cycles);
             return;
         }
+        if (MODEL_WRITEBACKS && (op->opcode==OP_SW || op->opcode==OP_SH || op->opcode==OP_SB))
+            cache_mark_dirty(pipe.dcache,op->mem_addr);
     }
 
     /* at this point, the data is in the cache and we can proceed */
@@ -703,30 +715,10 @@ void pipe_stage_fetch()
     if (pipe.decode_op != NULL)
         return;
 
-    /* if we are stalling on an icache miss, count down the stall and fill
-     * the block on the last cycle (unless a redirect canceled the miss) */
-    if (pipe.icache_bubbles) {
-#ifdef DEBUG
-        printf("icache bubble (%d)\n", pipe.icache_bubbles);
-#endif
-        pipe.icache_bubbles--;
-        if (pipe.icache_bubbles == 0 &&
-                (!pipe.branch_recover || ((pipe.branch_dest & ~31) == (pipe.PC & ~31)))) {
-            cache_update(pipe.icache, pipe.PC);
-#ifdef DEBUG
-            printf("icache fill at %d\n", stat_cycles);
-#endif
-        }
-
-        return;
-    }
-
-    /* access the icache */
-    if (!cache_probe(pipe.icache, pipe.PC)) {
-#ifdef DEBUG
-        printf("icache miss (%x) at %d\n", pipe.PC, stat_cycles);
-#endif
-        pipe.icache_bubbles = 49; /* 49 bubbles after this cycle */
+    if (pending_i) return;
+    if (!cache_probe(pipe.icache,pipe.PC)) {
+        pending_i_address=pipe.PC & ~31u;
+        pending_i=memory_request(pipe.PC,0,stat_cycles);
         return;
     }
 

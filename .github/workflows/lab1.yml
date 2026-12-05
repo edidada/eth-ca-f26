@@ -13,8 +13,19 @@ jobs:
           mkdir -p results
           gcc -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -Ilab1/src validation/cache_test.c lab1/src/cache.c -o /tmp/cache-test
           /tmp/cache-test | tee results/cache.log
-      - name: Compile simulator (integration only)
-        run: make -C lab1
+      - name: Memory timing assertions
+        run: |
+          gcc -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -DREFRESH_INTERVAL=0 -Ilab1/src validation/memory_test.c lab1/src/memory.c lab1/src/cache.c -o /tmp/memory-test
+          /tmp/memory-test | tee results/memory.log
+      - name: Original architectural regression
+        run: |
+          mkdir /tmp/starter
+          git fetch --depth=1 origin 5d1ecc2
+          git archive FETCH_HEAD lab1 | tar -x -C /tmp/starter
+          make -C /tmp/starter/lab1 basesim
+          cp /tmp/starter/lab1/basesim lab1/basesim
+          make -C lab1
+          python3 validation/regression.py | tee results/regression.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

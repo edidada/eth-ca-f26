@@ -20,6 +20,8 @@ jobs:
         run: |
           gcc -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -DREFRESH_INTERVAL=0 -Ilab1/src validation/memory_test.c lab1/src/memory.c lab1/src/cache.c -o /tmp/memory-test
           /tmp/memory-test | tee results/memory.log
+          gcc -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -Ilab1/src validation/memory_test.c lab1/src/memory.c lab1/src/cache.c -o /tmp/refresh-test
+          /tmp/refresh-test | tee results/refresh.log
       - name: Original architectural regression
         run: |
           mkdir /tmp/starter

@@ -27,6 +27,11 @@ typedef struct {
 } MSHR;
 static cache_t *l2;
 static MSHR misses[16];
+typedef struct Hit {
+    MSHR event;
+    struct Hit *next;
+} Hit;
+static Hit *hits;
 static Request *queue;
 static Reservation *reservations;
 static int row[8];
@@ -64,6 +69,7 @@ void memory_init(void)
     l2 = cache_new(512,16,32);
     while (queue) { Request *p=queue; queue=p->next; free(p); }
     while (reservations) { Reservation *p=reservations; reservations=p->next; free(p); }
+    while (hits) { Hit *p=hits; hits=p->next; free(p); }
     memset(misses,0,sizeof(misses));
     for (int i=0;i<8;++i) row[i]=-1;
     next_token=0; serial=refresh_number=0;
@@ -81,14 +87,17 @@ unsigned memory_request(uint32_t address, int data, uint64_t cycle)
     if (i==16) return 0;
     unsigned token=++next_token;
     assert(token);
-    misses[i]=(MSHR){1,data,0,token,address & ~31u,UINT64_MAX};
+    MSHR m={1,data,0,token,address & ~31u,UINT64_MAX};
     if (cache_probe(l2,address)) {
-        /* Hit notifications do not occupy a real MSHR. Separate event slots
-         * would permit more concurrent hits, but the in-order pipeline has at
-         * most two outstanding L1 requests. Keep the slot until delivery. */
-        misses[i].done=2;
-        misses[i].fill=cycle+14;
-    } else enqueue(address & ~31u,data,0,0,i,cycle+5);
+        Hit *event=malloc(sizeof(*event));
+        assert(event);
+        m.fill=cycle+14;
+        *event=(Hit){m,hits};
+        hits=event;
+    } else {
+        misses[i]=m;
+        enqueue(address & ~31u,data,0,0,i,cycle+5);
+    }
     return token;
 }
 static int bank_of(Request *p) { return (p->address>>5)&7; }
@@ -127,6 +136,15 @@ void memory_tick(uint64_t now)
         Reservation *p=*rr;
         if (p->last<now) { *rr=p->next; free(p); }
         else rr=&p->next;
+    }
+    Hit **hit=&hits;
+    while (*hit) {
+        Hit *p=*hit;
+        if (p->event.fill<=now) {
+            *hit=p->next;
+            memory_fill(p->event.token,p->event.address,p->event.data);
+            free(p);
+        } else hit=&p->next;
     }
     /* Complete reads before arbitration; returned slots can be reused next
      * cycle by the pipeline. Fill ordering is L2, L1, then any L1 writeback. */

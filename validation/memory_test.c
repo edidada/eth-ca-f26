@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "pipe.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +30,11 @@ int main(void)
     unsigned d=memory_request(0,1,0), i=memory_request(32,0,0);
     for(clock_now=0;clock_now<400;++clock_now) memory_tick(clock_now);
     assert(d && i && received==i);
+#if REFRESH_INTERVAL > 0
+    memory_init();
+    for(clock_now=0;clock_now<1000;++clock_now) memory_tick(clock_now);
+    request(0,1000,454); /* refresh blocks read until cycle 1200 */
+#endif
     puts("memory: closed/hit/conflict and concurrent-bank requests PASS");
     memory_init();
     return 0;

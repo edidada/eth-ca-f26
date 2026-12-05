@@ -20,7 +20,7 @@ jobs:
       - name: Original architectural regression
         run: |
           mkdir /tmp/starter
-          git fetch --depth=1 origin 5d1ecc2
+          git fetch --depth=1 origin 5d1ecc2fee2fc723fd2cda53390654cfeb6da9b8
           git archive FETCH_HEAD lab1 | tar -x -C /tmp/starter
           make -C /tmp/starter/lab1 basesim
           cp /tmp/starter/lab1/basesim lab1/basesim
@@ -31,3 +31,4 @@ jobs:
         with:
           name: lab1-results
           path: results/
+

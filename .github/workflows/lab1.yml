@@ -1,0 +1,22 @@
+name: CA Lab1
+on:
+  push:
+    branches: [edidada/eth-ca-f26-labs]
+  workflow_dispatch:
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache invariant tests with sanitizers
+        run: |
+          mkdir -p results
+          gcc -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -Ilab1/src validation/cache_test.c lab1/src/cache.c -o /tmp/cache-test
+          /tmp/cache-test | tee results/cache.log
+      - name: Compile simulator (integration only)
+        run: make -C lab1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab1-results
+          path: results/

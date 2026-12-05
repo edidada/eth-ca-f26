@@ -1,252 +1,112 @@
-/**
-* app.c
-* Host Application Source File
-*
-*/
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <string.h>
-#include <dpu.h>
-#include <dpu_log.h>
 #include <unistd.h>
 #include <getopt.h>
 #include <assert.h>
-
+#include <math.h>
+#include <dpu.h>
 #include "../support/common.h"
 #include "../support/timer.h"
 #include "../support/params.h"
-
-// Define the DPU Binary path as DPU_BINARY here
 #ifndef DPU_BINARY
 #define DPU_BINARY "./bin/dpu_code"
 #endif
-
-// Pointer declaration
-static T* X;
-static T* Y;
-static T* Y_host;
-
-// Create input arrays
-static void read_input(T* A, T* B, unsigned int nr_elements) {
-    srand(0);
-    printf("nr_elements\t%u\n", nr_elements);
-    for (unsigned int i = 0; i < nr_elements; i++) {
-        A[i] = (T) (rand());
-        B[i] = (T) (rand());
+static void transfer(struct dpu_set_t set, void *buffer, unsigned stride,
+                     unsigned offset, bool to_dpu)
+{
+    struct dpu_set_t dpu;
+    unsigned i;
+#ifdef SERIAL
+    DPU_FOREACH(set,dpu,i) {
+        if(to_dpu) DPU_ASSERT(dpu_copy_to(dpu,DPU_MRAM_HEAP_POINTER_NAME,offset,(char *)buffer+i*stride,stride));
+        else DPU_ASSERT(dpu_copy_from(dpu,DPU_MRAM_HEAP_POINTER_NAME,offset,(char *)buffer+i*stride,stride));
     }
+#else
+    DPU_FOREACH(set,dpu,i) DPU_ASSERT(dpu_prepare_xfer(dpu,(char *)buffer+i*stride));
+    DPU_ASSERT(dpu_push_xfer(set,to_dpu?DPU_XFER_TO_DPU:DPU_XFER_FROM_DPU,
+               DPU_MRAM_HEAP_POINTER_NAME,offset,stride,DPU_XFER_DEFAULT));
+#endif
 }
-
-// Compute output in the host for verification purposes
-static void axpy_host(T* A, T* B, T alpha, unsigned int nr_elements) {
-    for (unsigned int i = 0; i < nr_elements; i++) {
-        B[i] = alpha * A[i] + B[i];
-    }
+static T reference(T x,T y,T alpha)
+{
+#if OP == 1
+    return y+x;
+#elif OP == 2
+    return y-x;
+#elif OP == 3
+    return y*x;
+#elif OP == 4
+    return y/x;
+#else
+    return y+alpha*x;
+#endif
 }
-
-// Main of the Host Application
-int main(int argc, char **argv) {
-
-    // Input parameters
-    struct Params p = input_params(argc, argv);
-
-    // Timer declaration
-    Timer timer;
+int main(int argc,char **argv)
+{
+    struct Params p=input_params(argc,argv);
+    if(!p.input_size || p.n_reps<=0 || p.n_warmup<0) return 2;
+    struct dpu_set_t set,dpu;
+    DPU_ASSERT(dpu_alloc(NR_DPUS,NULL,&set));
+    uint32_t n;
+    DPU_ASSERT(dpu_get_nr_dpus(set,&n));
+    DPU_ASSERT(dpu_load(set,DPU_BINARY,NULL));
+    unsigned per=(p.input_size+n-1)/n;
+    unsigned stride=(per*sizeof(T)+7u)&~7u;
+    if(2ull*stride>60ull*1024*1024) return 2;
+    unsigned slots=stride/sizeof(T);
+    T *x=calloc(n,stride),*y=calloc(n,stride),*initial=calloc(n,stride),*expected=calloc(n,stride);
+    assert(x && y && initial && expected);
+    dpu_arguments_t *args=calloc(n,sizeof(*args));
+    assert(args);
+    for(unsigned d=0;d<n;++d) {
+        unsigned first=d*per;
+        unsigned valid=first<p.input_size ? p.input_size-first:0;
+        if(valid>per) valid=per;
+        args[d]=(dpu_arguments_t){.size=valid*sizeof(T),.transfer_size=stride,.kernel=kernel1,.alpha=p.alpha};
+        for(unsigned j=0;j<valid;++j) {
+            unsigned k=d*slots+j;
+            x[k]=(T)(1+(first+j)%7);
+            initial[k]=(T)(1+(first+j)%13);
+            expected[k]=reference(x[k],initial[k],p.alpha);
+        }
+    }
+    Timer timer={0};
+    for(int rep=0;rep<p.n_warmup+p.n_reps;++rep) {
+        memcpy(y,initial,n*stride);
+        unsigned index;
+        DPU_FOREACH(set,dpu,index) DPU_ASSERT(dpu_copy_to(dpu,"DPU_INPUT_ARGUMENTS",0,&args[index],sizeof(*args)));
+        if(rep>=p.n_warmup) start(&timer,1,rep-p.n_warmup);
+        transfer(set,x,stride,0,true); transfer(set,y,stride,stride,true);
+        if(rep>=p.n_warmup) { stop(&timer,1); start(&timer,2,rep-p.n_warmup); }
+        DPU_ASSERT(dpu_launch(set,DPU_SYNCHRONOUS));
+        if(rep>=p.n_warmup) { stop(&timer,2); start(&timer,3,rep-p.n_warmup); }
+        transfer(set,y,stride,stride,false);
+        if(rep>=p.n_warmup) stop(&timer,3);
+        for(unsigned d=0;d<n;++d) {
+            for(unsigned j=0;j<args[d].size/sizeof(T);++j) {
+                unsigned k=d*slots+j;
+                double a=(double)y[k],b=(double)expected[k];
+                if(!isfinite(a) || fabs(a-b)>1e-6*(1+fabs(b))) {
+                    fprintf(stderr,"mismatch DPU %u element %u: %.17g != %.17g\n",d,j,a,b); return 1;
+                }
+            }
+        }
 #if defined(CYCLES) || defined(INSTRUCTIONS)
-    double cc = 0;
-    double cc_min = 0;
-#endif
-	
-    // Allocate DPUs
-    struct dpu_set_t dpu_set, dpu;
-    uint32_t nr_of_dpus;
-    DPU_ASSERT(dpu_alloc(NR_DPUS, NULL, &dpu_set));
-    DPU_ASSERT(dpu_get_nr_dpus(dpu_set, &nr_of_dpus)); // Number of DPUs in the DPU set
-    printf("Allocated %d DPU(s)\t", nr_of_dpus);
-    printf("NR_TASKLETS\t%d\tBLOCK\t%d\n", NR_TASKLETS, BLOCK);
-
-    // Load binary
-    DPU_ASSERT(dpu_load(dpu_set, DPU_BINARY, NULL));
-
-    // Input size 
-    const unsigned int input_size = p.input_size; // Total input size 
-    const unsigned int input_size_8bytes = 
-        ((input_size * sizeof(T)) % 8) != 0 ? roundup(input_size, 8) : input_size; // Total input size, 8-byte aligned
-    const unsigned int input_size_dpu = divceil(input_size, nr_of_dpus); // Input size per DPU (max.)
-    const unsigned int input_size_dpu_8bytes = 
-        ((input_size_dpu * sizeof(T)) % 8) != 0 ? roundup(input_size_dpu, 8) : input_size_dpu; // Input size per DPU (max.), 8-byte aligned
-
-    // Input/output allocation in host main memory
-    X = malloc(input_size_dpu_8bytes * nr_of_dpus * sizeof(T));
-    Y = malloc(input_size_dpu_8bytes * nr_of_dpus * sizeof(T));
-    Y_host = malloc(input_size_dpu_8bytes * nr_of_dpus * sizeof(T));
-    T *bufferX = X;
-    T *bufferY = Y;
-    T alpha = p.alpha;
-    unsigned int i = 0;
-
-    // Create an input file with arbitrary data
-    read_input(X, Y, input_size);
-    memcpy(Y_host, Y, input_size_dpu_8bytes * nr_of_dpus * sizeof(T));
-
-    // Loop over main kernel
-    for(int rep = 0; rep < p.n_warmup + p.n_reps; rep++) {
-
-        // Compute output on CPU (verification purposes)
-        if(rep >= p.n_warmup)
-            start(&timer, 0, rep - p.n_warmup);
-        axpy_host(X, Y_host, alpha, input_size);
-        if(rep >= p.n_warmup)
-            stop(&timer, 0);
-
-        printf("Load input data\n");
-        // Input arguments
-        unsigned int kernel = 0;
-        dpu_arguments_t input_arguments[NR_DPUS];
-        for(i=0; i<nr_of_dpus-1; i++) {
-            input_arguments[i].size=input_size_dpu_8bytes * sizeof(T); 
-            input_arguments[i].transfer_size=input_size_dpu_8bytes * sizeof(T); 
-            input_arguments[i].kernel=kernel;
-            input_arguments[i].alpha=alpha;
-        }
-        input_arguments[nr_of_dpus-1].size=(input_size_8bytes - input_size_dpu_8bytes * (NR_DPUS-1)) * sizeof(T); 
-        input_arguments[nr_of_dpus-1].transfer_size=input_size_dpu_8bytes * sizeof(T); 
-        input_arguments[nr_of_dpus-1].kernel=kernel;
-        input_arguments[nr_of_dpus-1].alpha=alpha;
-
-        if(rep >= p.n_warmup)
-            start(&timer, 1, rep - p.n_warmup); // Start timer (CPU-DPU transfers)
-        i = 0;
-		// Copy input arguments
-        // Parallel transfers
-        DPU_FOREACH(dpu_set, dpu, i) {
-            DPU_ASSERT(dpu_prepare_xfer(dpu, &input_arguments[i]));
-        }
-        DPU_ASSERT(dpu_push_xfer(dpu_set, DPU_XFER_TO_DPU, "DPU_INPUT_ARGUMENTS", 0, sizeof(input_arguments[0]), DPU_XFER_DEFAULT));
-
-        // Copy input arrays
-#ifdef SERIAL // Serial transfers
-
-        //@@ INSERT SERIAL CPU-DPU TRANSFER HERE
-
-#else // Parallel transfers
-
-        //@@ INSERT PARALLEL CPU-DPU TRANSFER HERE
-
-#endif
-        if(rep >= p.n_warmup)
-            stop(&timer, 1); // Stop timer (CPU-DPU transfers)
-		
-        printf("Run program on DPU(s) \n");
-        // Run DPU kernel
-        if(rep >= p.n_warmup) {
-            start(&timer, 2, rep - p.n_warmup); // Start timer (DPU kernel)
-        }
-        DPU_ASSERT(dpu_launch(dpu_set, DPU_SYNCHRONOUS));
-        if(rep >= p.n_warmup) {
-            stop(&timer, 2); // Stop timer (DPU kernel)
-        }
-
-#if PRINT
-        {
-            unsigned int each_dpu = 0;
-            printf("Display DPU Logs\n");
-            DPU_FOREACH (dpu_set, dpu) {
-                printf("DPU#%d:\n", each_dpu);
-                DPU_ASSERT(dpulog_read_for_dpu(dpu.dpu, stdout));
-                each_dpu++;
-            }
-        }
-#endif
-
-        printf("Retrieve results\n");
-        if(rep >= p.n_warmup)
-            start(&timer, 3, rep - p.n_warmup); // Start timer (DPU-CPU transfers)
-        i = 0;
-        // Copy output array
-#ifdef SERIAL // Serial transfers
-
-        //@@ INSERT SERIAL DPU-CPU TRANSFER HERE
-
-#else // Parallel transfers
-
-        //@@ INSERT PARALLEL DPU-CPU TRANSFER HERE
-
-#endif
-        if(rep >= p.n_warmup)
-            stop(&timer, 3); // Stop timer (DPU-CPU transfers)
-
-#if defined(CYCLES) || defined(INSTRUCTIONS)
-        dpu_results_t results[nr_of_dpus];
-        // Parallel transfers
-        dpu_results_t* results_retrieve[nr_of_dpus];
-        DPU_FOREACH(dpu_set, dpu, i) {
-            results_retrieve[i] = (dpu_results_t*)malloc(NR_TASKLETS * sizeof(dpu_results_t));
-            DPU_ASSERT(dpu_prepare_xfer(dpu, results_retrieve[i]));
-        }
-        DPU_ASSERT(dpu_push_xfer(dpu_set, DPU_XFER_FROM_DPU, "DPU_RESULTS", 0, NR_TASKLETS * sizeof(dpu_results_t), DPU_XFER_DEFAULT));
-        DPU_FOREACH(dpu_set, dpu, i) {
-            results[i].count = 0;
-            // Retrieve tasklet count
-            for (unsigned int each_tasklet = 0; each_tasklet < NR_TASKLETS; each_tasklet++) {
-                if (results_retrieve[i][each_tasklet].count > results[i].count)
-                    results[i].count = results_retrieve[i][each_tasklet].count;
-            }
-            free(results_retrieve[i]);
-        }
-
-        uint64_t max_count = 0;
-        uint64_t min_count = 0xFFFFFFFFFFFFFFFF;
-        // Print performance results
-        if(rep >= p.n_warmup){
-            i = 0;
-            DPU_FOREACH(dpu_set, dpu) {
-                if(results[i].count > max_count)
-                    max_count = results[i].count;
-                if(results[i].count < min_count)
-                    min_count = results[i].count;
-                i++;
-            }
-            cc += (double)max_count;
-            cc_min += (double)min_count;
+        DPU_FOREACH(set,dpu,index) {
+            dpu_results_t counts[NR_TASKLETS];
+            DPU_ASSERT(dpu_copy_from(dpu,"DPU_RESULTS",0,counts,sizeof(counts)));
+            for(unsigned t=0;t<NR_TASKLETS;++t)
+                printf("COUNT rep=%d dpu=%u tasklet=%u value=%llu\n",rep,index,t,(unsigned long long)counts[t].count);
         }
 #endif
     }
-#ifdef CYCLES
-    printf("DPU cycles  = %g\n", cc / p.n_reps);
-#elif INSTRUCTIONS
-    printf("DPU instructions  = %g\n", cc / p.n_reps);
-#endif
-	
-    // Print timing results
-    printf("CPU ");
-    print(&timer, 0, p.n_reps);
-    printf("CPU-DPU ");
-    print(&timer, 1, p.n_reps);
-    printf("DPU Kernel ");
-    print(&timer, 2, p.n_reps);
-    printf("DPU-CPU ");
-    print(&timer, 3, p.n_reps);
-
-    // Check output
-    bool status = true;
-    for (i = 0; i < input_size; i++) {
-        if(Y_host[i] != Y[i]){ 
-            status = false;
-            printf("%d: %u -- %u\n", i, Y_host[i], Y[i]);
-        }
-    }
-    if (status) {
-        printf("[" ANSI_COLOR_GREEN "OK" ANSI_COLOR_RESET "] Outputs are equal\n");
-    } else {
-        printf("[" ANSI_COLOR_RED "ERROR" ANSI_COLOR_RESET "] Outputs differ!\n");
-    }
-
-    // Deallocation
-    free(X);
-    free(Y);
-    free(Y_host);
-    DPU_ASSERT(dpu_free(dpu_set)); // Deallocate DPUs
-	
-    return status ? 0 : -1;
+    printf("PASS elements=%u dpus=%u tasklets=%u bytes_per_dpu=%u\n",p.input_size,n,NR_TASKLETS,stride);
+    printf("CPU-DPU ");print(&timer,1,p.n_reps);
+    printf("DPU Kernel ");print(&timer,2,p.n_reps);
+    printf("DPU-CPU ");print(&timer,3,p.n_reps); puts("");
+    free(x);free(y);free(initial);free(expected);free(args);
+    DPU_ASSERT(dpu_free(set));return 0;
 }

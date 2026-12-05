@@ -30,7 +30,19 @@ int main(void) {
 // AXPY: Computes AXPY for a cached block 
 static void axpy(T *bufferY, T *bufferX, T alpha, unsigned int l_size) {
 
-    //@@ INSERT AXPY CODE
+    for (unsigned i=0;i<l_size;++i) {
+#if OP == 1
+        bufferY[i] = bufferY[i] + bufferX[i];
+#elif OP == 2
+        bufferY[i] = bufferY[i] - bufferX[i];
+#elif OP == 3
+        bufferY[i] = bufferY[i] * bufferX[i];
+#elif OP == 4
+        bufferY[i] = bufferY[i] / bufferX[i];
+#else
+        bufferY[i] = bufferY[i] + alpha * bufferX[i];
+#endif
+    }
 
 }
 
@@ -67,21 +79,25 @@ int main_kernel1() {
     uint32_t mram_base_addr_Y = (uint32_t)(DPU_MRAM_HEAP_POINTER + input_size_dpu_bytes_transfer);
 
     // Initialize a local cache in WRAM to store the MRAM block
-    //@@ INSERT WRAM ALLOCATION HERE
+    T *bufferX=mem_alloc(BLOCK_SIZE);
+    T *bufferY=mem_alloc(BLOCK_SIZE);
 	
     for(unsigned int byte_index = base_tasklet; byte_index < input_size_dpu_bytes; byte_index += BLOCK_SIZE * NR_TASKLETS){
 
         // Bound checking
-        //@@ INSERT BOUND CHECKING HERE
+        unsigned remaining=input_size_dpu_bytes-byte_index;
+        unsigned valid=remaining<BLOCK_SIZE ? remaining:BLOCK_SIZE;
+        unsigned transfer=(valid+7u)&~7u;
 
         // Load cache with current MRAM block
-        //@@ INSERT MRAM-WRAM TRANSFERS HERE
+        mram_read((__mram_ptr void *)(mram_base_addr_X+byte_index),bufferX,transfer);
+        mram_read((__mram_ptr void *)(mram_base_addr_Y+byte_index),bufferY,transfer);
 
         // Computer vector addition
-        //@@ INSERT CALL TO AXPY FUNCTION HERE
+        axpy(bufferY,bufferX,alpha,valid/sizeof(T));
 
         // Write cache to current MRAM block
-        //@@ INSERT WRAM-MRAM TRANSFER HERE
+        mram_write(bufferY,(__mram_ptr void *)(mram_base_addr_Y+byte_index),transfer);
 
     }
 

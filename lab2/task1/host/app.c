@@ -32,7 +32,7 @@ static void read_input(T* A, unsigned int nr_elements) {
     printf("nr_elements\t%u\tnr_bytes\t%lu\n", nr_elements, nr_elements * sizeof(T));
     for (unsigned int i = 0; i < nr_elements; i++) {
         //A[i] = (T) (rand());
-        A[i] = (T) 1;
+        A[i] = (T) (1 + i % 251);
     }
 }
 
@@ -42,8 +42,10 @@ int main(int argc, char **argv) {
     // Input parameters
     struct Params p = input_params(argc, argv);
 
+    if (!p.input_size || p.n_reps <= 0 || p.n_warmup < 0) return 2;
+
     // Timer declaration
-    Timer timer;
+    Timer timer = {0};
 	
     // Allocate DPUs
     struct dpu_set_t dpu_set, dpu;
@@ -62,14 +64,20 @@ int main(int argc, char **argv) {
         ((input_size_dpu * sizeof(T)) % 8) != 0 ? roundup(input_size_dpu, 8) : input_size_dpu; // Input size per DPU (max.), 8-byte aligned
 
     // Input/output allocation in host main memory
-    X = malloc(input_size_dpu_8bytes * nr_of_dpus * sizeof(T));
-    X_host = malloc(input_size_dpu_8bytes * nr_of_dpus * sizeof(T));
+    X = calloc(input_size_dpu_8bytes * nr_of_dpus, sizeof(T));
+    X_host = calloc(input_size_dpu_8bytes * nr_of_dpus, sizeof(T));
+    assert(X && X_host);
+    const size_t bytes=input_size_dpu_8bytes*sizeof(T);
+    if(bytes>60u*1024*1024) return 2;
     T *bufferX = X;
     unsigned int i = 0;
 
     // Create an input file with arbitrary data
     read_input(X, input_size);
-    memcpy(X_host, X, input_size_dpu_8bytes * nr_of_dpus * sizeof(T));
+#ifdef BROADCAST
+    for(unsigned d=1;d<nr_of_dpus;++d)
+        memcpy(X+d*input_size_dpu_8bytes,X,bytes);
+#endif
 
     // Loop over main kernel
     for(int rep = 0; rep < p.n_warmup + p.n_reps; rep++) {
@@ -81,15 +89,18 @@ int main(int argc, char **argv) {
         // Copy input arrays
 #ifdef SERIAL // Serial transfers
 
-        //@@ INSERT SERIAL CPU-DPU TRANSFER HERE (i.e., copy bufferX to DPU MRAM)
+        DPU_FOREACH(dpu_set,dpu,i)
+            DPU_ASSERT(dpu_copy_to(dpu,DPU_MRAM_HEAP_POINTER_NAME,0,bufferX+i*input_size_dpu_8bytes,bytes));
         
 #elif BROADCAST // Broadcast transfers
 
-        //@@ INSERT BROADCAST CPU-DPU TRANSFER HERE (i.e., copy bufferX to DPU MRAM)
+        DPU_ASSERT(dpu_broadcast_to(dpu_set,DPU_MRAM_HEAP_POINTER_NAME,0,bufferX,bytes,DPU_XFER_DEFAULT));
 
 #else // Parallel transfers
 
-        //@@ INSERT PARALLEL CPU-DPU TRANSFER HERE (i.e., copy bufferX to DPU MRAM)
+        DPU_FOREACH(dpu_set,dpu,i)
+            DPU_ASSERT(dpu_prepare_xfer(dpu,bufferX+i*input_size_dpu_8bytes));
+        DPU_ASSERT(dpu_push_xfer(dpu_set,DPU_XFER_TO_DPU,DPU_MRAM_HEAP_POINTER_NAME,0,bytes,DPU_XFER_DEFAULT));
 
 #endif
         if(rep >= p.n_warmup)
@@ -109,14 +120,18 @@ int main(int argc, char **argv) {
         if(rep >= p.n_warmup)
             start(&timer, 3, rep - p.n_warmup); // Start timer (DPU-CPU transfers)
         i = 0;
+        memset(X_host,0xcd,bytes*nr_of_dpus);
         // Copy output array
 #ifdef SERIAL // Serial transfers
 
-        //@@ INSERT SERIAL DPU-CPU TRANSFER HERE
+        DPU_FOREACH(dpu_set,dpu,i)
+            DPU_ASSERT(dpu_copy_from(dpu,DPU_MRAM_HEAP_POINTER_NAME,0,X_host+i*input_size_dpu_8bytes,bytes));
 
 #else // Parallel transfers
 
-        //@@ INSERT PARALLEL DPU-CPU TRANSFER HERE
+        DPU_FOREACH(dpu_set,dpu,i)
+            DPU_ASSERT(dpu_prepare_xfer(dpu,X_host+i*input_size_dpu_8bytes));
+        DPU_ASSERT(dpu_push_xfer(dpu_set,DPU_XFER_FROM_DPU,DPU_MRAM_HEAP_POINTER_NAME,0,bytes,DPU_XFER_DEFAULT));
 
 #endif
         if(rep >= p.n_warmup)
@@ -126,8 +141,7 @@ int main(int argc, char **argv) {
     // Print timing results
     printf("CPU-DPU ");
     print(&timer, 1, p.n_reps);
-    printf("DPU Kernel ");
-    print(&timer, 2, p.n_reps);
+
     printf("DPU-CPU ");
     print(&timer, 3, p.n_reps);
 

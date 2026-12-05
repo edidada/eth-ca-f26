@@ -3,6 +3,9 @@ on:
   push:
     branches: [edidada/eth-ca-f26-labs]
   workflow_dispatch:
+defaults:
+  run:
+    shell: bash
 jobs:
   cache:
     runs-on: ubuntu-latest

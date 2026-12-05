@@ -22,6 +22,10 @@ jobs:
           /tmp/memory-test | tee results/memory.log
           gcc -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -Ilab1/src validation/memory_test.c lab1/src/memory.c lab1/src/cache.c -o /tmp/refresh-test
           /tmp/refresh-test | tee results/refresh.log
+      - name: Pipeline cancellation boundary
+        run: |
+          gcc -std=c11 -g -fsanitize=address,undefined -Ilab1/src validation/pipeline_test.c lab1/src/memory.c lab1/src/cache.c -o /tmp/pipeline-test
+          /tmp/pipeline-test | tee results/pipeline.log
       - name: Original architectural regression
         run: |
           mkdir /tmp/starter
